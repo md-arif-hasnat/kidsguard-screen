@@ -2,7 +2,7 @@ name: Deploy weekly report email safety
 
 on:
   push:
-    branches: [fix/weekly-report-email-20261225-deploy]
+    branches: [main, fix/weekly-report-email-20261225-deploy]
     paths:
       - ".github/workflows/deploy-weekly-report-email.yml"
   workflow_dispatch:
