@@ -35,6 +35,7 @@ jobs:
         run: |
           npm ci --prefix functions --no-audit --no-fund
           npm test --prefix functions
+          npm audit --omit=dev --audit-level=moderate --prefix functions
 
       - name: Prepare existing production parameters
         working-directory: functions
