@@ -82,3 +82,21 @@ test('scheduled handler keeps report generation and app notification before opti
   assert.match(handler, /new Date\(context.timestamp\)/);
   assert.doesNotMatch(handler, /from:\s*"KidsGuard <onboarding@resend.dev>"/);
 });
+
+test('existing family export archive API still produces a ZIP after dependency security refresh', async () => {
+  const {ZipArchive} = await import('archiver');
+  const {Writable} = require('node:stream');
+  const {finished} = require('node:stream/promises');
+  const chunks = [];
+  const output = new Writable({write(chunk, _encoding, done) { chunks.push(chunk); done(); }});
+  const archive = new ZipArchive({zlib: {level: 9}});
+  archive.pipe(output);
+  archive.append('<p>synthetic</p>', {name:'KidsGuard-Family-Data.html'});
+  archive.append('{"synthetic":true}', {name:'KidsGuard-Family-Data.json'});
+  await archive.finalize();
+  await finished(output);
+  const bytes = Buffer.concat(chunks);
+  assert.equal(bytes.readUInt32LE(0), 0x04034b50);
+  assert.ok(bytes.includes(Buffer.from('KidsGuard-Family-Data.html')));
+  assert.ok(bytes.includes(Buffer.from('KidsGuard-Family-Data.json')));
+});
