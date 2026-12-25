@@ -32,7 +32,10 @@
     "typescript": "5.9.3"
   },
   "overrides": {
-    "@types/minimatch": "5.1.2"
+    "@types/minimatch": "5.1.2",
+    "readdir-glob": {
+      "minimatch": "11.0.24"
+    }
   },
   "private": true
 }
