@@ -50,6 +50,7 @@ jobs:
             'KIDSGUARD_WEEKLY_REPORT_FROM=' \
             > .env.kidsguard-0626
 
+      # Keep the existing app, auth, billing and other functions untouched.
       - name: Deploy only scheduled weekly report function
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
