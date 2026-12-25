@@ -30,6 +30,11 @@ import {
   timingSafeEqual
 } from 'crypto';
 import {isIP} from 'net';
+import {
+  configuredWeeklyReportSender,
+  deliverWeeklyReportEmail,
+  normalizeWeeklyRecipient,
+} from './weeklyReportEmail';
 import { defineSecret, defineString } from 'firebase-functions/params';
 import {
   localizeNotificationCopy,
@@ -10609,14 +10614,28 @@ export const generateWeeklySafetyReports = functions
   .runWith({ secrets: ["RESEND_API_KEY"], timeoutSeconds: 540, memory: "1GB" })
   .pubsub.schedule("0 8 * * 1")
   .timeZone("Europe/Berlin")
-  .onRun(async () => {
-    const now = new Date();
+  .onRun(async (context) => {
+    // Retries of the same scheduled event use the original report week.
+    const scheduledAt = new Date(context.timestamp);
+    const now = Number.isFinite(scheduledAt.getTime()) ? scheduledAt : new Date();
     const todayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
     const periodEnd = todayStart - 1;
     const periodStart = todayStart - 7 * 24 * 60 * 60 * 1000;
     const familiesSnapshot = await db.collection("families").limit(500).get();
-    const { Resend } = await import("resend");
-    const resend = new Resend(process.env.RESEND_API_KEY);
+    // Reports and in-app notifications are independent of email. Require an
+    // explicitly configured production sender; never use onboarding@resend.dev
+    // for a scheduled fan-out.
+    const from = configuredWeeklyReportSender(process.env.KIDSGUARD_WEEKLY_REPORT_FROM);
+    let resend: import("resend").Resend | null = null;
+    if (from && process.env.RESEND_API_KEY) {
+      try {
+        resend = new (await import("resend")).Resend(process.env.RESEND_API_KEY);
+      } catch {
+        console.warn("Weekly report email unavailable; reports and in-app notifications continue.");
+      }
+    }
+    let emailUnavailable = false;
+    if (!resend) console.info("Weekly report email disabled: no approved production sender or provider available.");
 
     for (const familyDocument of familiesSnapshot.docs) {
       try {
@@ -10646,20 +10665,47 @@ export const generateWeeklySafetyReports = functions
             clickAction: `/reports?week=${encodeURIComponent(result.reportId)}`
           });
 
-          if (typeof parent.email === "string" && parent.email) {
-            await resend.emails.send({
-              from: "KidsGuard <onboarding@resend.dev>",
-              to: [parent.email],
-              subject: "Your KidsGuard weekly safety report",
-              html: `
-                <div style="font-family:Arial,sans-serif;max-width:620px;margin:auto;color:#0f172a">
-                  <h2>Your weekly safety report is ready</h2>
-                  <p>Screen time: <strong>${Math.round(result.report.totals.screenTimeMs / 60000)} minutes</strong></p>
-                  <p>YouTube: <strong>${result.report.totals.youtubeViews}</strong> · Web visits: <strong>${result.report.totals.browserVisits}</strong></p>
-                  <p>Blocked attempts: <strong>${result.report.totals.blockedAttempts}</strong> · Safety alerts: <strong>${result.report.totals.safetyAlerts}</strong></p>
-                  <p><a href="https://kidsguard-screen.vercel.app/reports?week=${encodeURIComponent(result.reportId)}" style="color:#2563eb;font-weight:700">Open full weekly report</a></p>
-                </div>`
-            });
+          if (from && resend && !emailUnavailable) {
+            const mailer = resend;
+            try {
+              const email = normalizeWeeklyRecipient(parent.email);
+              if (!email) continue;
+              const authUser = await getAuth().getUser(parentId);
+              if (authUser.disabled || !authUser.emailVerified ||
+                  normalizeWeeklyRecipient(authUser.email) !== email) continue;
+              const delivery = await deliverWeeklyReportEmail(from, email, result.reportId, {
+                claim: async key => {
+                  const ref = db.collection("_weeklyReportEmailDeliveries").doc(key);
+                  try {
+                    await ref.create({
+                      reportId: result.reportId,
+                      status: "claimed",
+                      createdAt: FieldValue.serverTimestamp(),
+                    });
+                    return true;
+                  } catch (error) {
+                    const code = (error as {code?: unknown})?.code;
+                    if (code === 6 || code === "ALREADY_EXISTS" || code === "already-exists") return false;
+                    throw error;
+                  }
+                },
+                send: (message, idempotencyKey) => mailer.emails.send(message, {idempotencyKey}),
+                finish: async (key, status) => {
+                  await db.collection("_weeklyReportEmailDeliveries").doc(key).update({
+                    status,
+                    finishedAt: FieldValue.serverTimestamp(),
+                  });
+                },
+              });
+              if (delivery === "failed") {
+                // Don't keep hammering a failing/quota-exceeded provider. The
+                // rest of the report and notification generation still runs.
+                emailUnavailable = true;
+                console.warn("Weekly report email provider did not confirm delivery; stopping email for this run.");
+              }
+            } catch {
+              console.warn("Weekly report email verification or delivery tracking failed; report remains available.");
+            }
           }
         }
       } catch (error) {
